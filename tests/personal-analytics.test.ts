@@ -61,16 +61,18 @@ describe("private personal analytics boundary", () => {
   });
 });
 describe("data contract without embedded private snapshots", () => {
-  it("offers the existing Inkognito label without inferring membership from a title or project", () => {
-    const inkognito = "91984a63-b73b-49f5-b34b-ca4ed773834c";
-    const tagged = { ...card("tagged"), label_ids: [inkognito] };
-    const namedOnly = { ...card("named-only"), title: "Inkognito", label_ids: [] };
-    const payload = personalAnalyticsPayload([tagged, namedOnly], [{ id: "project", name: "Inkognito" }],
-      [{ id: inkognito, name: "Inkognito", color: "sand" }, { id: "different-label", name: "Inkognito" }],
-      new Date("2026-11-09T10:00:00Z"), "Development");
-    expect(payload.label_catalog.find(label => label.id === inkognito)).toMatchObject({ primary: true, color: "sand" });
+  it.each([
+    ["Inkognito", "91984a63-b73b-49f5-b34b-ca4ed773834c", "sand"],
+    ["MEGA", "6f0d718e-e16c-4e0b-a1cb-850ee2d6e3ff", "blue"],
+  ])("offers the existing %s label without inferring membership from a title or project", (name, labelId, color) => {
+    const tagged = { ...card("tagged"), label_ids: [labelId] };
+    const namedOnly = { ...card("named-only"), title: name, label_ids: [] };
+    const payload = personalAnalyticsPayload([tagged, namedOnly], [{ id: "project", name }],
+      [{ id: labelId, name, color }, { id: "different-label", name }],
+      new Date("2026-11-18T10:00:00Z"), "Development");
+    expect(payload.label_catalog.find(label => label.id === labelId)).toMatchObject({ primary: true, color });
     expect(payload.label_catalog.find(label => label.id === "different-label")?.primary).toBe(false);
-    expect(payload.tasks.filter(task => task.label_ids.includes(inkognito)).map(task => task.id)).toEqual(["tagged"]);
+    expect(payload.tasks.filter(task => task.label_ids.includes(labelId)).map(task => task.id)).toEqual(["tagged"]);
     expect(payload.meta.closed_cards).toBe(2);
   });
   it("exposes auditable cycle values without changing completion counts or using an archive fallback", () => {

@@ -8,6 +8,8 @@ The authoritative Draft 7 schema is `src/meeting-context/contract-v1.schema.json
 
 Primary labels are SPARK/Coke, ROVER/Mars, Compass/Samsung, OBI, Nespresso and SIMPL. IDs reference existing Development labels; names and colours are resolved live. GM/SM are optional Coke subcategories. Every project-meeting section requires its primary label in `label_ids`; `project_id` is only an existing internal integrity anchor. Card references require actual matching primary-label membership, independent of their column. JF has one section, null label/project, no inferred tags. No board entities are created or relabelled.
 
+The analytics filter additionally includes the existing Inkognito and MEGA labels. Their names and colours come from the live catalogue, and task membership uses exact label IDs. This display catalogue does not add meeting-import targets or change existing meeting assignments; those remain governed by the receiver's separate label-target table.
+
 ## Operations
 
 All `/api/personal-analytics/meetings` responses are private, no-store and owner gated:
