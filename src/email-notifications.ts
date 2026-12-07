@@ -374,9 +374,13 @@ export function createEmailTransport(
 }
 
 export interface EmailNotificationWorker {
-  wake(trigger: WorkspaceEmailEvent | "startup" | "retry"): Promise<void>;
+  wake(trigger: WorkspaceEmailEvent | "startup" | "retry" | "sweep"): Promise<void>;
   stop(): void;
 }
+
+/** Safety net for committed jobs that no dispatch request announces, such as
+ * actions from the native Mac app or direct database writes. */
+export const EMAIL_SAFETY_SWEEP_MS = 60_000;
 
 let activeEmailWorker: EmailNotificationWorker | null = null;
 
@@ -392,12 +396,15 @@ export function createEventDrivenEmailWorker(
   store: EmailOutboxStore,
   transport: EmailTransport,
   configuration: EmailConfiguration,
+  { sweepIntervalMs = EMAIL_SAFETY_SWEEP_MS }: { sweepIntervalMs?: number } = {},
 ): EmailNotificationWorker {
   let stopped = false;
   let running: Promise<void> | null = null;
   let wakeQueued = false;
+  let lastTrigger: Parameters<EmailNotificationWorker["wake"]>[0] = "startup";
   let verified = false;
   let retryTimer: NodeJS.Timeout | null = null;
+  let sweepTimer: NodeJS.Timeout | null = null;
 
   function scheduleRetry(delayMs: number) {
     if (stopped) return;
@@ -413,6 +420,8 @@ export function createEventDrivenEmailWorker(
     let retryAfterMs: number | null = null;
     do {
       wakeQueued = false;
+      const trigger = lastTrigger;
+      let claimed = 0;
       try {
         if (!verified) {
           await transport.verify();
@@ -421,12 +430,16 @@ export function createEventDrivenEmailWorker(
         }
         for (let batch = 0; batch < 5; batch += 1) {
           const delivered = await deliverEmailBatch(store, transport, configuration);
+          claimed += delivered.claimed;
           if (delivered.retryAfterMs !== null) {
             retryAfterMs = retryAfterMs === null
               ? delivered.retryAfterMs
               : Math.min(retryAfterMs, delivered.retryAfterMs);
           }
           if (delivered.claimed < 20) break;
+        }
+        if (trigger === "sweep" && claimed > 0) {
+          console.log("SIMPL email sweep picked up unannounced jobs", { claimed });
         }
       } catch (error) {
         verified = false;
@@ -442,10 +455,14 @@ export function createEventDrivenEmailWorker(
   const worker: EmailNotificationWorker = {
     wake: async (trigger) => {
       if (stopped) return;
-      if (retryTimer && trigger !== "retry") {
+      // A sweep only fills gaps: it neither interrupts a running drain nor
+      // replaces the backoff retry scheduled for a failed delivery.
+      if (trigger === "sweep" && running) return;
+      if (retryTimer && trigger !== "retry" && trigger !== "sweep") {
         clearTimeout(retryTimer);
         retryTimer = null;
       }
+      lastTrigger = trigger;
       wakeQueued = true;
       if (!running) {
         running = drain().finally(() => {
@@ -460,9 +477,15 @@ export function createEventDrivenEmailWorker(
       wakeQueued = false;
       if (retryTimer) clearTimeout(retryTimer);
       retryTimer = null;
+      if (sweepTimer) clearInterval(sweepTimer);
+      sweepTimer = null;
       transport.close();
     },
   };
+  if (sweepIntervalMs > 0) {
+    sweepTimer = setInterval(() => void worker.wake("sweep"), sweepIntervalMs);
+    sweepTimer.unref();
+  }
   return worker;
 }
 

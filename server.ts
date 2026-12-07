@@ -91,7 +91,7 @@ app.get("/api/health", (_req, res) => {
       process.env.SUPABASE_URL && process.env.SUPABASE_SECRET_KEY,
     ),
     emailConfigured: emailNotificationsConfigured(),
-    emailDeliveryMode: "event",
+    emailDeliveryMode: "event+sweep",
   });
 });
 

@@ -201,4 +201,79 @@ describe("workspace email delivery", () => {
     expect(transport.close).toHaveBeenCalledOnce();
     logged.mockRestore();
   });
+
+  it("sweeps the outbox so jobs without a dispatch request still go out", async () => {
+    vi.useFakeTimers();
+    const claim = vi.fn<EmailOutboxStore["claim"]>()
+      .mockResolvedValueOnce([job])
+      .mockResolvedValue([]);
+    const store: EmailOutboxStore = { claim, finish: vi.fn(async () => {}) };
+    const transport = {
+      verify: vi.fn(async () => true),
+      sendMail: vi.fn(async () => ({ accepted: [job.recipient_email] })),
+      close: vi.fn(),
+    };
+    const logged = vi.spyOn(console, "log").mockImplementation(() => {});
+    const worker = createEventDrivenEmailWorker(store, transport, configuration, {
+      sweepIntervalMs: 60_000,
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(claim).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(transport.sendMail).toHaveBeenCalledOnce();
+      expect(store.finish).toHaveBeenCalledWith(job.outbox_id, job.lease_token, true);
+      expect(logged).toHaveBeenCalledWith(
+        "SIMPL email sweep picked up unannounced jobs",
+        { claimed: 1 },
+      );
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(claim).toHaveBeenCalledTimes(2);
+      worker.stop();
+      await vi.advanceTimersByTimeAsync(180_000);
+      expect(claim).toHaveBeenCalledTimes(2);
+    } finally {
+      worker.stop();
+      logged.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the backoff retry of a failed delivery when sweeps find nothing due", async () => {
+    vi.useFakeTimers();
+    const claim = vi.fn<EmailOutboxStore["claim"]>()
+      .mockResolvedValueOnce([job])
+      .mockResolvedValue([]);
+    const store: EmailOutboxStore = { claim, finish: vi.fn(async () => {}) };
+    const transport = {
+      verify: vi.fn(async () => true),
+      sendMail: vi.fn(async () => {
+        throw Object.assign(new Error("offline"), { code: "ECONNECTION" });
+      }),
+      close: vi.fn(),
+    };
+    const logged = vi.spyOn(console, "log").mockImplementation(() => {});
+    const failed = vi.spyOn(console, "error").mockImplementation(() => {});
+    const worker = createEventDrivenEmailWorker(store, transport, configuration, {
+      sweepIntervalMs: 10_000,
+    });
+    try {
+      await worker.wake("comment.created");
+      expect(store.finish).toHaveBeenCalledWith(
+        job.outbox_id,
+        job.lease_token,
+        false,
+        "SMTP:ECONNECTION",
+      );
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(claim).toHaveBeenCalledTimes(4);
+      await vi.advanceTimersByTimeAsync(250);
+      expect(claim).toHaveBeenCalledTimes(5);
+    } finally {
+      worker.stop();
+      logged.mockRestore();
+      failed.mockRestore();
+      vi.useRealTimers();
+    }
+  });
 });
